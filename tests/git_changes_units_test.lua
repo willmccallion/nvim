@@ -108,6 +108,20 @@ function tests.next_file_line_skips_folder_lines_and_stops_at_the_ends()
 	assert_equal(render().next_file_line(files_by_line, 2, 1), 3, "from a folder line")
 end
 
+function tests.the_list_status_counts_the_files_above_and_below_the_window()
+	assert_equal(render().list_status({ 1, 2, 4 }, 1, 10), "3 files, all on screen", "all shown")
+	assert_equal(render().list_status({ 1, 2, 4, 9 }, 2, 4), "4 files · ↑ 1 above · ↓ 1 below", "both ways")
+	assert_equal(render().list_status({ 1 }, 1, 1), "1 file, all on screen", "one")
+end
+
+function tests.the_preview_bar_places_the_file_and_its_changes()
+	local place =
+		{ path = "lib/b.txt", file_number = 2, file_count = 3, change_lines = { 5, 80 }, top = 1, bottom = 40 }
+	assert_equal(render().preview_bar(place), "lib/b.txt · file 2 of 3 · 2 changes · ↓ 1 below", "one below")
+	place.change_lines = {}
+	assert_equal(render().preview_bar(place), "lib/b.txt · file 2 of 3 · no changes", "none")
+end
+
 function tests.the_end_of_a_range_names_a_commit_or_the_staged_files()
 	local commit = changes().commit_end("abc123")
 	assert_equal(changes().end_name(commit), "abc123", "commit name")

@@ -13,6 +13,11 @@ local tint = require("plugins.editor.git_changes.tint")
 local M = {}
 
 local ns = vim.api.nvim_create_namespace("git-changes")
+
+--- Evaluated on every redraw, so they follow the cursor and the scrolling. nvim makes
+--- the window being drawn the current one while a %{} item is evaluated.
+local PREVIEW_BAR = "%{%v:lua.require'plugins.editor.git_changes.panel'.preview_bar()%}"
+local LIST_STATUS = "%{%v:lua.require'plugins.editor.git_changes.panel'.list_status()%}"
 local edits_group = vim.api.nvim_create_augroup("git-changes-edits", { clear = true })
 
 ---@class Panel
@@ -28,6 +33,7 @@ local edits_group = vim.api.nvim_create_augroup("git-changes-edits", { clear = t
 ---@field since Since? nil for the uncommitted changes
 ---@field ready boolean false until gitsigns diffs against the panel's base, so no preview attaches early
 ---@field bases table<integer, BaseText> by buffer, each one tinted, to tint again as it changes
+---@field hunks table<integer, GitHunk[]> by buffer, each one's changes as last drawn
 
 ---@class BaseText
 ---@field text string the file as the panel's base commit has it
@@ -188,7 +194,9 @@ end
 ---@param base BaseText
 ---@return GitHunk[]
 local function draw_copy_changes(copy, base)
+	assert(panel, "draw_copy_changes needs an open panel")
 	local hunks = git.hunks_against(base.text, copy)
+	panel.hunks[copy] = hunks
 	tint.show(copy, hunks, base.lines, true)
 	map_hunk_motions(copy, hunks)
 	return hunks
@@ -220,13 +228,23 @@ local function retint_on_edits(buf)
 		callback = function()
 			local base = panel and panel.bases[buf]
 			if base then
-				tint.show(buf, git.hunks_against(base.text, buf), base.lines, false)
+				panel.hunks[buf] = git.hunks_against(base.text, buf)
+				tint.show(buf, panel.hunks[buf], base.lines, false)
 			end
 		end,
 	})
 end
 
 local map_preview_keys, map_live_copy_keys
+
+--- Shows a preview's read-only buffer in win, with the bar above it. The bar is local to
+--- the buffer there, so it goes when the buffer is wiped, never reaching a real file.
+---@param win integer
+---@param buf integer
+local function show_preview_buffer(win, buf)
+	vim.api.nvim_win_set_buf(win, buf)
+	vim.wo[win][0].winbar = PREVIEW_BAR
+end
 
 ---@param win integer
 ---@param file ChangedFile
@@ -235,7 +253,7 @@ local function show_deleted_file(win, file)
 	local buf = file_buffers.deleted_file_buffer(panel.root, panel.since, file)
 	if buf then
 		map_preview_keys(buf)
-		vim.api.nvim_win_set_buf(win, buf)
+		show_preview_buffer(win, buf)
 	end
 end
 
@@ -246,7 +264,7 @@ end
 local function show_copy(win, file, copy)
 	assert(panel, "show_copy needs an open panel")
 	map_preview_keys(copy)
-	vim.api.nvim_win_set_buf(win, copy)
+	show_preview_buffer(win, copy)
 	local base = remember_base(copy, git.text_at(panel.root, changes.base_rev(panel.since), file))
 	focus_changes(win, copy, draw_copy_changes(copy, base))
 end
@@ -284,6 +302,7 @@ local function edit_real_file(win, file)
 	local buf = vim.api.nvim_win_get_buf(win)
 	local base = remember_base(buf, git.text_at(panel.root, changes.base_rev(panel.since), file))
 	local hunks = git.hunks_against(base.text, buf)
+	panel.hunks[buf] = hunks
 	tint.show(buf, hunks, base.lines, false)
 	retint_on_edits(buf)
 	folds.collapse(win, buf, hunks)
@@ -427,6 +446,7 @@ local function set_panel_window_options(win)
 	opts.wrap = false
 	opts.cursorline = true
 	opts.winfixwidth = true
+	opts.statusline = LIST_STATUS
 end
 
 --- Puts the file and view the panel was opened from back in the target window,
@@ -583,6 +603,7 @@ local function open_panel(root, since, files, focus_path)
 		since = since,
 		ready = false,
 		bases = {},
+		hunks = {},
 	}
 	draw(content)
 	if not since then
@@ -592,15 +613,21 @@ local function open_panel(root, since, files, focus_path)
 		vim.api.nvim_win_set_cursor(win, { render.line_of(panel.files_by_line, focus_path) or 1, 0 })
 	end
 	local opened = panel
-	if changes.shows_copies(since) then
+	--- Starts in the first file's preview, where J and K go through the rest.
+	local function show_first_file()
 		opened.ready = true
-		show_file_under_cursor()
+		local preview = show_file_under_cursor()
+		if preview then
+			vim.api.nvim_set_current_win(preview)
+		end
+	end
+	if changes.shows_copies(since) then
+		show_first_file()
 		return
 	end
 	gitsigns_base.set(since and since.commit, function()
 		if panel == opened then
-			opened.ready = true
-			show_file_under_cursor()
+			show_first_file()
 		end
 	end)
 end
@@ -621,6 +648,40 @@ function M.close()
 		vim.api.nvim_win_close(closed.win, false)
 	end
 	leave_review(closed)
+end
+
+--- The preview's bar, for the window being drawn: "" once it shows something else.
+---@return string
+function M.preview_bar()
+	local win = vim.api.nvim_get_current_win()
+	local buf = vim.api.nvim_win_get_buf(win)
+	local file = panel and panel.shown_file
+	if not file or not shows_file(buf, file) then
+		return ""
+	end
+	local file_lines = render.file_lines(panel.files_by_line)
+	local change_lines = vim.tbl_map(function(hunk)
+		return math.max(hunk.added.start, 1)
+	end, panel.hunks[buf] or {})
+	local bar = render.preview_bar({
+		path = file.path,
+		file_number = math.max(vim.fn.index(file_lines, render.line_of(panel.files_by_line, file.path)) + 1, 1),
+		file_count = #file_lines,
+		change_lines = change_lines,
+		top = vim.fn.line("w0", win),
+		bottom = vim.fn.line("w$", win),
+	})
+	return (bar:gsub("%%", "%%%%"))
+end
+
+--- The panel's status line, for the window being drawn.
+---@return string
+function M.list_status()
+	local win = vim.api.nvim_get_current_win()
+	if not panel or win ~= panel.win then
+		return ""
+	end
+	return render.list_status(render.file_lines(panel.files_by_line), vim.fn.line("w0", win), vim.fn.line("w$", win))
 end
 
 --- Relists the open panel's changes, as after staging or committing from elsewhere.

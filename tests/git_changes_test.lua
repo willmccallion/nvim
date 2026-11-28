@@ -721,6 +721,82 @@ function tests.the_preview_leaves_z_to_its_fold_commands()
 	assert_equal(vim.fn.maparg("z", "n", false, true).buffer, nil, "no z mapping")
 end
 
+function tests.a_review_starts_in_the_first_file_s_preview()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+
+	press("<leader>gd")
+	wait_for_preview()
+
+	assert_equal(vim.api.nvim_get_current_win(), preview_win(), "current window")
+end
+
+--- Evaluates a window's bar or status line as nvim draws it.
+---@param win integer
+---@param option "winbar"|"statusline"
+---@return string
+local function drawn(win, option)
+	return vim.api.nvim_eval_statusline(vim.wo[win][option], { winid = win, use_winbar = option == "winbar" }).str
+end
+
+function tests.the_preview_bar_names_the_file_and_the_changes_out_of_sight()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	local long = {}
+	for line = 1, 200 do
+		long[line] = "line " .. line
+	end
+	write(root, "a.txt", long)
+	git(root, "commit", "-qam", "long")
+	long[2], long[190] = "changed", "changed too"
+	write(root, "a.txt", long)
+	write(root, "new.txt", { "brand new" })
+	vim.cmd.edit({ bang = true })
+	press("<leader>gz")
+	press("<leader>gd")
+	wait_for_preview()
+	vim.api.nvim_win_set_cursor(preview_win(), { 1, 0 })
+	vim.api.nvim_win_call(preview_win(), function()
+		vim.cmd("normal! zt")
+	end)
+
+	assert_equal(drawn(preview_win(), "winbar"), "a.txt · file 1 of 2 · 2 changes · ↓ 1 below", "bar")
+end
+
+function tests.the_panel_status_says_how_many_files_are_out_of_sight()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	for n = 1, 60 do
+		write(root, ("f%02d.txt"):format(n), { "new" })
+	end
+	press("<leader>gd")
+	wait_for_preview()
+
+	local status = drawn(panel_win(), "statusline")
+
+	assert_contains({ status }, "60 files", "count")
+	assert_contains({ status }, "below", "the files out of sight")
+end
+
+function tests.the_bar_stays_on_the_preview_and_off_real_files()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	press("<leader>gd")
+	wait_for_preview()
+	local win = preview_win()
+	local on_preview = vim.wo[win].winbar ~= ""
+
+	press_in_preview("e")
+	local on_edited_file = vim.wo[win].winbar
+	press("<leader>gd")
+
+	assert_equal(on_preview, true, "on the preview")
+	assert_equal(on_edited_file, "", "on the file opened to edit")
+	assert_equal(vim.wo[win].winbar, "", "after closing")
+end
+
 function tests.j_and_k_in_the_preview_show_the_next_and_previous_files_and_stop_at_the_ends()
 	local root = repo()
 	require("plugins.editor.git_changes")
@@ -889,7 +965,9 @@ function tests.a_commit_range_previews_read_only_copies_with_hunk_keys()
 	assert_equal(vim.api.nvim_buf_get_lines(preview_buf(), 0, -1, false), EDITED, "copy's text")
 	assert_equal(vim.bo[preview_buf()].modifiable, false, "read-only")
 	assert_equal(removed_lines_shown(preview_buf()), { "three" }, "tint")
-	assert_equal(vim.fn.maparg("]h", "n", false, true).buffer, nil, "panel has no hunk keys")
+	vim.api.nvim_buf_call(panel_buf(), function()
+		assert_equal(vim.fn.maparg("]h", "n", false, true).buffer, nil, "panel has no hunk keys")
+	end)
 	vim.api.nvim_buf_call(preview_buf(), function()
 		assert_equal(vim.fn.maparg("]h", "n", false, true).buffer, 1, "copy has hunk keys")
 	end)

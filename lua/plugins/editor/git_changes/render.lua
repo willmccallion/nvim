@@ -137,4 +137,84 @@ function M.next_file_line(files_by_line, line, step)
 	return nil
 end
 
+---@param files_by_line table<integer, ChangedFile>
+---@return integer[] the lines with a file, in order
+function M.file_lines(files_by_line)
+	local lines = vim.tbl_keys(files_by_line)
+	table.sort(lines)
+	return lines
+end
+
+---@param count integer
+---@param noun string
+---@return string
+local function count_of(count, noun)
+	return ("%d %s%s"):format(count, noun, count == 1 and "" or "s")
+end
+
+--- How many of lines lie above top and below bottom, the window's first and last lines.
+---@param lines integer[]
+---@param top integer
+---@param bottom integer
+---@return integer above
+---@return integer below
+local function off_screen(lines, top, bottom)
+	local above, below = 0, 0
+	for _, line in ipairs(lines) do
+		if line < top then
+			above = above + 1
+		elseif line > bottom then
+			below = below + 1
+		end
+	end
+	return above, below
+end
+
+--- "how many: all on screen", or with how many lie above and below the window.
+---@param lines integer[]
+---@param noun string
+---@param top integer
+---@param bottom integer
+---@return string
+local function on_screen_summary(lines, noun, top, bottom)
+	local above, below = off_screen(lines, top, bottom)
+	local parts = { count_of(#lines, noun) }
+	if above == 0 and below == 0 then
+		return parts[1] .. ", all on screen"
+	end
+	if above > 0 then
+		table.insert(parts, ("↑ %d above"):format(above))
+	end
+	if below > 0 then
+		table.insert(parts, ("↓ %d below"):format(below))
+	end
+	return table.concat(parts, " · ")
+end
+
+--- The panel's status line: its files, and how many are scrolled out of sight.
+---@param file_lines integer[]
+---@param top integer the first line on screen
+---@param bottom integer the last line on screen
+---@return string
+function M.list_status(file_lines, top, bottom)
+	return on_screen_summary(file_lines, "file", top, bottom)
+end
+
+---@class PreviewPlace
+---@field path string
+---@field file_number integer its place in the list
+---@field file_count integer
+---@field change_lines integer[] the first line of each change
+---@field top integer the first line on screen
+---@field bottom integer the last line on screen
+
+--- The bar above the preview: which file of the list it is, and its changes out of sight.
+---@param place PreviewPlace
+---@return string
+function M.preview_bar(place)
+	local changes = #place.change_lines == 0 and "no changes"
+		or on_screen_summary(place.change_lines, "change", place.top, place.bottom)
+	return ("%s · file %d of %d · %s"):format(place.path, place.file_number, place.file_count, changes)
+end
+
 return M

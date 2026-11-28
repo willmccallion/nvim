@@ -2,8 +2,11 @@
 --- a split on the left, grouped by folder, and <leader>gD everything changed since
 --- a commit picked from the log, up to the files as they are now or to a later
 --- commit picked next. The file under the cursor previews on the right at its
---- first change, folded down to the changes and the lines around them; z in the panel or <leader>gz
---- shows whole files instead until pressed again or nvim quits. Each change
+--- first change, folded down to the changes and the lines around them, and the review
+--- starts there; z in the panel or <leader>gz shows whole files instead until pressed
+--- again or nvim quits. A bar above the preview names the file, its place in the list
+--- and how many of its changes are above or below the screen, and the panel's status
+--- line does the same for the files. Each change
 --- shows as a before and after: the old lines in red above the new ones in green,
 --- the part that differs marked in both. Every preview is read-only: a file as it is
 --- now shows as a copy that follows its edits and writes to it on disk, and e or <CR>
