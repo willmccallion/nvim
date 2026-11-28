@@ -81,17 +81,21 @@ local function ends_with_newline(buf)
 	return options.eol or (options.fixeol and not options.binary)
 end
 
+--- The buffer's text as git would see it, were it written now.
+---@param buf integer
+---@return string
+function M.text_of(buf)
+	local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+	return ends_with_newline(buf) and text .. "\n" or text
+end
+
 --- The buffer's changes against old_text, staged or not, as the tint and ]h
 --- visit both. Diffed here because gitsigns reports no hunks while it refreshes.
 ---@param old_text string
 ---@param buf integer
 ---@return GitHunk[]
 function M.hunks_against(old_text, buf)
-	local current = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
-	if ends_with_newline(buf) then
-		current = current .. "\n"
-	end
-	local indices = vim.text.diff(old_text, current, { result_type = "indices" })
+	local indices = vim.text.diff(old_text, M.text_of(buf), { result_type = "indices" })
 	---@cast indices integer[][]
 	return vim.tbl_map(function(hunk)
 		return { removed = { start = hunk[1], count = hunk[2] }, added = { start = hunk[3], count = hunk[4] } }

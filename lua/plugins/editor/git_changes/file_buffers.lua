@@ -1,5 +1,5 @@
---- Finding the buffer of a file in the panel, and the read-only ones holding what
---- git has for files that are not on disk.
+--- Finding the buffer of a file in the panel, and the read-only ones its previews show:
+--- what git has for a file, or a copy of the file as it is now (live_copy.lua).
 
 local M = {}
 
@@ -20,11 +20,48 @@ function M.deleted_buffer_name(file)
 	return "git-deleted://" .. file.path
 end
 
+---@param file ChangedFile
+---@return string
+function M.live_copy_name(file)
+	return "git-preview://" .. file.path
+end
+
 ---@param end_name string
 ---@param file ChangedFile
 ---@return string
 function M.copy_buffer_name(end_name, file)
 	return ("git-%s://%s"):format(end_name, file.path)
+end
+
+--- Replaces a read-only buffer's text with text.
+---@param buf integer
+---@param text string
+function M.set_read_only_text(buf, text)
+	local lines = vim.split(text, "\n", { plain = true })
+	local has_final_newline = vim.endswith(text, "\n")
+	if has_final_newline then
+		table.remove(lines)
+	end
+	vim.bo[buf].modifiable = true
+	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+	vim.bo[buf].modifiable = false
+	-- So its diff ends as the text does: it is never written, so no newline gets added.
+	vim.bo[buf].eol = has_final_newline
+	vim.bo[buf].fixeol = false
+end
+
+--- A new read-only buffer holding text, highlighted as path is, and wiped once hidden.
+---@param name string
+---@param path string
+---@param text string
+---@return integer
+function M.read_only_buffer(name, path, text)
+	local buf = vim.api.nvim_create_buf(false, true)
+	M.set_read_only_text(buf, text)
+	vim.api.nvim_buf_set_name(buf, name)
+	vim.bo[buf].filetype = vim.filetype.match({ filename = path, buf = buf }) or ""
+	vim.bo[buf].bufhidden = "wipe"
+	return buf
 end
 
 --- A read-only buffer holding path as git has it at the first of sources (a
@@ -52,21 +89,7 @@ function M.git_file_buffer(root, sources, path, name)
 		return nil
 	end
 
-	local buf = vim.api.nvim_create_buf(false, true)
-	local lines = vim.split(result.stdout, "\n", { plain = true })
-	local has_final_newline = vim.endswith(result.stdout, "\n")
-	if has_final_newline then
-		table.remove(lines)
-	end
-	vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-	-- So its diff ends as git's copy does: it is never written, so no newline gets added.
-	vim.bo[buf].eol = has_final_newline
-	vim.bo[buf].fixeol = false
-	vim.api.nvim_buf_set_name(buf, name)
-	vim.bo[buf].filetype = vim.filetype.match({ filename = path, buf = buf }) or ""
-	vim.bo[buf].modifiable = false
-	vim.bo[buf].bufhidden = "wipe"
-	return buf
+	return M.read_only_buffer(name, path, result.stdout)
 end
 
 --- A deleted file has nothing on disk, so it shows what was removed: with since,

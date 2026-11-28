@@ -246,6 +246,31 @@ local function press_in_panel(lhs)
 	press(lhs)
 end
 
+--- Presses a key in the preview's window, as typed there.
+---@param lhs string
+local function press_in_preview(lhs)
+	vim.api.nvim_set_current_win(preview_win())
+	press(lhs)
+end
+
+--- The name of the preview's read-only copy of path as it is now.
+---@param path string
+---@return string
+local function live_copy_name(path)
+	return "git-preview://" .. path
+end
+
+---@param name string
+---@return integer?
+local function buffer_named(name)
+	for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+		if vim.api.nvim_buf_get_name(buf) == name then
+			return buf
+		end
+	end
+	return nil
+end
+
 local tests = {}
 
 function tests.lists_uncommitted_changes_with_folders_after_root_files()
@@ -270,7 +295,7 @@ function tests.previews_a_change_with_the_removed_line_above_the_new_one()
 	write(root, "a.txt", { "one", "two", "3", "four", "five", "six", "seven", "eight" })
 	press("<leader>gd")
 	wait_for_preview()
-	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), vim.fs.joinpath(root, "a.txt"), "previewed file")
+	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), live_copy_name("a.txt"), "previewed file")
 	assert_equal(removed_lines_shown(preview_buf()), { "THREE" }, "removed lines")
 	assert_equal(vim.api.nvim_win_get_cursor(preview_win())[1], 3, "cursor on the first change")
 	local removed = vim.tbl_filter(function(mark)
@@ -393,6 +418,17 @@ function tests.whole_files_unfold_the_preview_on_show_and_fold_it_again_when_tog
 	assert_contains(notified, "Git changes previews show whole files", "message")
 end
 
+function tests.z_in_the_panel_toggles_whole_files()
+	review_a_long_file()
+
+	press_in_panel("z")
+	local whole = far_lines_folded()
+	press("z")
+
+	assert_equal(whole, false, "whole file shown")
+	assert_equal(far_lines_folded(), true, "folded again")
+end
+
 function tests.whole_files_last_into_the_next_review()
 	review_a_long_file()
 	press("<leader>gz")
@@ -420,29 +456,33 @@ function tests.tints_a_real_file_again_as_it_is_edited()
 	local root = repo()
 	require("plugins.editor.git_changes")
 	write(root, "a.txt", { "one", "two", "3", "four", "five", "six", "seven", "eight" })
+	vim.cmd.edit({ bang = true })
 	press("<leader>gd")
 	wait_for_preview()
+	press_in_preview("e")
 	local buf = preview_buf()
 	vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "ONE" })
 	vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf })
 	assert_equal(removed_lines_shown(buf), { "one", "THREE" }, "removed lines after the edit")
 end
 
-function tests.keeps_a_preview_of_a_previewed_file_only_while_it_shows()
+function tests.a_preview_is_a_read_only_copy_that_leaves_the_file_unopened()
 	local root = repo()
 	require("plugins.editor.git_changes")
 	write(root, "a.txt", { "changed" })
 	write(root, "new.txt", { "brand new" })
 	press("<leader>gd")
 	wait_for_preview()
+
 	select_file("new.txt")
-	local new_buf = preview_buf()
-	assert_equal(vim.api.nvim_buf_get_name(new_buf), vim.fs.joinpath(root, "new.txt"), "second preview")
-	select_file("a.txt")
-	assert_equal(vim.api.nvim_buf_is_valid(new_buf), false, "unused preview closed")
+
+	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), live_copy_name("new.txt"), "preview")
+	assert_equal(vim.api.nvim_buf_get_lines(preview_buf(), 0, -1, false), { "brand new" }, "its text")
+	assert_equal(vim.bo[preview_buf()].modifiable, false, "read-only")
+	assert_equal(buffer_named(vim.fs.joinpath(root, "new.txt")), nil, "the real file is not opened")
 end
 
-function tests.keeps_a_previewed_file_open_once_it_is_entered()
+function tests.a_preview_copy_is_gone_once_another_file_shows()
 	local root = repo()
 	require("plugins.editor.git_changes")
 	write(root, "a.txt", { "changed" })
@@ -450,12 +490,263 @@ function tests.keeps_a_previewed_file_open_once_it_is_entered()
 	press("<leader>gd")
 	wait_for_preview()
 	select_file("new.txt")
-	local new_buf = preview_buf()
-	vim.api.nvim_set_current_win(panel_win())
-	press("<CR>")
-	assert_equal(vim.api.nvim_get_current_buf(), new_buf, "<CR> moved into the file")
+	local copy = preview_buf()
+
 	select_file("a.txt")
-	assert_equal(vim.api.nvim_buf_is_valid(new_buf), true, "entered file stays open")
+
+	assert_equal(vim.api.nvim_buf_is_valid(copy), false, "superseded copy")
+end
+
+function tests.enter_in_the_panel_opens_the_real_file_to_edit_and_it_stays_open()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	write(root, "new.txt", { "brand new" })
+	press("<leader>gd")
+	wait_for_preview()
+	select_file("new.txt")
+
+	press_in_panel("<CR>")
+	local edited = vim.api.nvim_get_current_buf()
+	select_file("a.txt")
+
+	assert_equal(vim.api.nvim_buf_get_name(edited), vim.fs.joinpath(root, "new.txt"), "<CR> opened the real file")
+	assert_equal(vim.bo[edited].modifiable, true, "editable")
+	assert_equal(vim.api.nvim_buf_is_valid(edited), true, "it stays open once another file shows")
+end
+
+function tests.e_in_a_preview_edits_the_real_file_at_the_same_line()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "one", "two", "3", "four", "five", "six", "seven", "eight" })
+	vim.cmd.edit({ bang = true })
+	press("<leader>gd")
+	wait_for_preview()
+	vim.api.nvim_win_set_cursor(preview_win(), { 3, 0 })
+
+	press_in_preview("e")
+
+	assert_equal(vim.api.nvim_buf_get_name(0), vim.fs.joinpath(root, "a.txt"), "the real file")
+	assert_equal(vim.api.nvim_get_current_win(), preview_win(), "in the preview's window")
+	assert_equal(vim.fn.line("."), 3, "line")
+	assert_equal(removed_lines_shown(0), { "THREE" }, "its changes drawn")
+end
+
+function tests.a_commit_copy_has_nothing_to_edit_so_enter_only_moves_into_it()
+	repo()
+	require("plugins.editor.git_changes")
+	vim.cmd.GitChanges({ args = { "--commit", "HEAD" } })
+	wait_for_preview()
+	local copy = preview_buf()
+
+	press_in_panel("<CR>")
+
+	assert_equal(vim.api.nvim_get_current_buf(), copy, "moved into the copy")
+	assert_equal(vim.fn.maparg("e", "n", false, true).buffer, nil, "no e to edit it")
+end
+
+function tests.a_live_copy_shows_unsaved_edits_to_the_file()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", ORIGINAL)
+	vim.cmd.edit({ bang = true })
+	local real = vim.api.nvim_get_current_buf()
+	vim.api.nvim_buf_set_lines(real, 0, 1, false, { "ONE" })
+	vim.api.nvim_exec_autocmds("TextChanged", { buffer = real })
+	press("<leader>gd")
+	wait_for_preview()
+
+	vim.api.nvim_buf_set_lines(real, 7, 8, false, { "EIGHT" })
+	vim.api.nvim_exec_autocmds("TextChanged", { buffer = real })
+
+	assert_equal(vim.api.nvim_buf_get_lines(preview_buf(), 0, 1, false), { "ONE" }, "edit made before")
+	assert_equal(vim.api.nvim_buf_get_lines(preview_buf(), 7, 8, false), { "EIGHT" }, "edit made while previewed")
+	assert_equal(removed_lines_shown(preview_buf()), { "one", "THREE", "eight" }, "tint follows")
+end
+
+--- Waits for the preview to hold lines, as it does once it has read a write to its file.
+---@param lines string[]
+local function wait_for_preview_text(lines)
+	wait_for(function()
+		return vim.deep_equal(vim.api.nvim_buf_get_lines(preview_buf(), 0, -1, false), lines)
+	end, "the preview to show " .. vim.inspect(lines))
+end
+
+function tests.a_live_copy_follows_writes_to_the_file_on_disk()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	press("<leader>gd")
+	wait_for_preview()
+
+	write(root, "a.txt", { "written", "by an agent" })
+
+	wait_for_preview_text({ "written", "by an agent" })
+	assert_equal(removed_lines_shown(preview_buf()), EDITED, "tint follows")
+end
+
+function tests.a_live_copy_follows_a_file_replaced_by_a_rename()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	press("<leader>gd")
+	wait_for_preview()
+
+	write(root, "a.txt.tmp", { "renamed over it" })
+	assert(vim.uv.fs_rename(vim.fs.joinpath(root, "a.txt.tmp"), vim.fs.joinpath(root, "a.txt")))
+
+	wait_for_preview_text({ "renamed over it" })
+end
+
+function tests.closing_the_review_stops_following_the_file()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	press("<leader>gd")
+	wait_for_preview()
+
+	press("<leader>gd")
+
+	local following = vim.tbl_filter(function(autocmd)
+		return autocmd.desc == "Show unsaved edits to a file in the changes panel's copy of it"
+	end, vim.api.nvim_get_autocmds({ event = "TextChanged" }))
+	assert_equal(#following, 0, "autocmds left following a.txt")
+end
+
+function tests.tab_moves_from_the_panel_to_the_preview_and_back()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	press("<leader>gd")
+	wait_for_preview()
+
+	press_in_panel("<Tab>")
+	local after_first = vim.api.nvim_get_current_win()
+	press("<Tab>")
+
+	assert_equal(after_first, preview_win(), "to the preview")
+	assert_equal(vim.api.nvim_get_current_win(), panel_win(), "back to the panel")
+end
+
+function tests.q_in_the_panel_closes_it_and_returns_to_the_file()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	local origin = vim.api.nvim_get_current_buf()
+	press("<leader>gd")
+	wait_for_preview()
+
+	press_in_panel("q")
+
+	assert_equal(panel_buf(), nil, "panel")
+	assert_equal(vim.api.nvim_get_current_buf(), origin, "back on the file")
+end
+
+function tests.q_in_the_preview_closes_the_panel_and_returns_to_the_file()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	local origin = vim.api.nvim_get_current_buf()
+	press("<leader>gd")
+	wait_for_preview()
+
+	press_in_preview("q")
+
+	assert_equal(panel_buf(), nil, "panel")
+	assert_equal(vim.api.nvim_get_current_buf(), origin, "back on the file")
+end
+
+--- Records quits in vim.g.quit rather than ending the test's nvim.
+local function stub_quit()
+	vim.g.quit = false
+	vim.cmd.quitall = function()
+		vim.g.quit = true
+	end
+end
+
+function tests.q_quits_nvim_when_the_panel_has_no_file_to_return_to()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	vim.cmd.enew()
+	press("<leader>gd")
+	wait_for_preview()
+	stub_quit()
+
+	press_in_panel("q")
+
+	assert_equal(vim.g.quit, true, "quit")
+end
+
+function tests.leader_gd_only_closes_the_panel_with_no_file_to_return_to()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	vim.cmd.enew()
+	press("<leader>gd")
+	wait_for_preview()
+	stub_quit()
+
+	press_in_panel("<leader>gd")
+
+	assert_equal({ vim.g.quit, panel_buf() }, { false, nil }, "closed without quitting")
+end
+
+function tests.q_stays_in_the_review_and_says_why_when_a_file_has_unsaved_edits()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	vim.cmd.enew()
+	press("<leader>gd")
+	wait_for_preview()
+	press_in_preview("e")
+	vim.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved" })
+	local notified = capture_notifications()
+
+	press_in_panel("q")
+
+	assert_contains(notified, "E37", "the refusal")
+	assert_equal(panel_buf() ~= nil, true, "panel still open")
+end
+
+function tests.the_preview_leaves_z_to_its_fold_commands()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	press("<leader>gd")
+	wait_for_preview()
+
+	vim.api.nvim_set_current_win(preview_win())
+
+	assert_equal(vim.fn.maparg("z", "n", false, true).buffer, nil, "no z mapping")
+end
+
+function tests.j_and_k_in_the_preview_show_the_next_and_previous_files_and_stop_at_the_ends()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	write(root, "a.txt", { "changed" })
+	write(root, "new.txt", { "brand new" })
+	write(root, "lib/b.txt", { "changed" })
+	press("<leader>gd")
+	wait_for_preview()
+	local function shown()
+		return vim.api.nvim_buf_get_name(vim.api.nvim_get_current_buf())
+	end
+
+	press_in_preview("J")
+	local second = shown()
+	press("J")
+	local third = shown()
+	press("J")
+	local past_the_end = shown()
+	press("K")
+
+	assert_equal(second, live_copy_name("new.txt"), "next file")
+	assert_equal(third, live_copy_name("lib/b.txt"), "over the folder line")
+	assert_equal(past_the_end, live_copy_name("lib/b.txt"), "stays on the last")
+	assert_equal(shown(), live_copy_name("new.txt"), "previous file")
+	assert_equal(vim.api.nvim_get_current_win(), preview_win(), "still in the preview")
+	assert_equal(vim.api.nvim_win_get_cursor(panel_win())[1], 2, "the panel follows")
 end
 
 function tests.hunk_keys_in_a_read_only_copy_visit_each_change_and_stop_at_the_ends()
@@ -482,7 +773,7 @@ function tests.hunk_keys_in_a_read_only_copy_visit_each_change_and_stop_at_the_e
 	assert_equal(vim.fn.line("."), 1, "stays at the first")
 end
 
-function tests.a_preview_with_unsaved_edits_is_never_closed()
+function tests.a_file_edited_from_the_review_keeps_its_unsaved_edits_when_another_file_shows()
 	local root = repo()
 	require("plugins.editor.git_changes")
 	write(root, "a.txt", { "changed" })
@@ -490,7 +781,8 @@ function tests.a_preview_with_unsaved_edits_is_never_closed()
 	press("<leader>gd")
 	wait_for_preview()
 	select_file("new.txt")
-	local edited = preview_buf()
+	press_in_preview("e")
+	local edited = vim.api.nvim_get_current_buf()
 	vim.api.nvim_buf_set_lines(edited, 0, -1, false, { "unsaved work" })
 
 	select_file("a.txt")
@@ -513,7 +805,7 @@ function tests.a_closed_preview_window_gets_a_new_split_beside_the_panel()
 	select_file("new.txt")
 
 	assert_equal(#vim.api.nvim_tabpage_list_wins(0), 2, "windows")
-	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), vim.fs.joinpath(root, "new.txt"), "preview")
+	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), live_copy_name("new.txt"), "preview")
 	assert_equal(vim.api.nvim_win_get_width(panel_win()), width, "panel width")
 end
 
@@ -553,11 +845,16 @@ function tests.closing_returns_to_the_file_and_clears_the_review()
 	local origin = vim.api.nvim_get_current_buf()
 	press("<leader>gd")
 	wait_for_preview()
-	local previewed = preview_buf()
+	local copy = preview_buf()
+	press_in_preview("e")
+	local edited = vim.api.nvim_get_current_buf()
+
 	press("<leader>gd")
+
 	assert_equal(panel_buf(), nil, "panel closed")
 	assert_equal(vim.api.nvim_get_current_buf(), origin, "back on the original file")
-	assert_equal(#tint_marks(previewed), 0, "tint cleared")
+	assert_equal(vim.api.nvim_buf_is_valid(copy), false, "copy gone")
+	assert_equal(#tint_marks(edited), 0, "tint cleared from the file edited")
 end
 
 function tests.changes_since_a_commit_list_committed_and_untracked_files()
@@ -743,7 +1040,7 @@ function tests.a_file_name_with_spaces_is_listed_and_previewed_whole()
 	press("<leader>gd")
 	wait_for_preview()
 	assert_contains(panel_lines(), "with a space.txt", "row")
-	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), vim.fs.joinpath(root, "with a space.txt"), "preview")
+	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), live_copy_name("with a space.txt"), "preview")
 end
 
 function tests.a_removed_tab_is_drawn_as_the_spaces_the_buffer_would_show()
@@ -927,7 +1224,7 @@ function tests.a_file_without_a_final_newline_shows_only_its_real_change()
 	edit_a_file_without_a_final_newline(root)
 	press("<leader>gd")
 	wait_for_preview()
-	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), vim.fs.joinpath(root, "c.txt"), "previewed file")
+	assert_equal(vim.api.nvim_buf_get_name(preview_buf()), live_copy_name("c.txt"), "previewed file")
 	assert_equal(removed_lines_shown(preview_buf()), { "first" }, "removed lines")
 end
 
@@ -937,6 +1234,7 @@ function tests.an_unsaved_edit_counts_the_final_newline_saving_will_add()
 	edit_a_file_without_a_final_newline(root)
 	press("<leader>gd")
 	wait_for_preview()
+	press_in_preview("e")
 	local buf = preview_buf()
 	vim.api.nvim_buf_set_lines(buf, 1, 2, false, { "MIDDLE" })
 	vim.api.nvim_exec_autocmds("TextChanged", { buffer = buf })

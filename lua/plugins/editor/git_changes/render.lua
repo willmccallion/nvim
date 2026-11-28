@@ -118,4 +118,23 @@ function M.line_of(files_by_line, path)
 	return first_file_line
 end
 
+--- The nearest file's line after line, or before it when step is -1, skipping folder
+--- lines; nil past the last file or the first.
+---@param files_by_line table<integer, ChangedFile>
+---@param line integer
+---@param step 1|-1
+---@return integer?
+function M.next_file_line(files_by_line, line, step)
+	local last_line = 0
+	for file_line in pairs(files_by_line) do
+		last_line = math.max(last_line, file_line)
+	end
+	for candidate = line + step, step > 0 and last_line or 1, step do
+		if files_by_line[candidate] then
+			return candidate
+		end
+	end
+	return nil
+end
+
 return M

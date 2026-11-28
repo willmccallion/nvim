@@ -98,6 +98,16 @@ function tests.line_of_falls_back_to_the_first_file()
 	assert_equal(render().line_of({}, "b"), nil, "empty")
 end
 
+function tests.next_file_line_skips_folder_lines_and_stops_at_the_ends()
+	local files_by_line = { [1] = { path = "a" }, [3] = { path = "lib/b" }, [4] = { path = "lib/c" } }
+	assert_equal(render().next_file_line(files_by_line, 1, 1), 3, "over the folder line")
+	assert_equal(render().next_file_line(files_by_line, 3, 1), 4, "next")
+	assert_equal(render().next_file_line(files_by_line, 4, 1), nil, "past the last")
+	assert_equal(render().next_file_line(files_by_line, 3, -1), 1, "back over the folder line")
+	assert_equal(render().next_file_line(files_by_line, 1, -1), nil, "before the first")
+	assert_equal(render().next_file_line(files_by_line, 2, 1), 3, "from a folder line")
+end
+
 function tests.the_end_of_a_range_names_a_commit_or_the_staged_files()
 	local commit = changes().commit_end("abc123")
 	assert_equal(changes().end_name(commit), "abc123", "commit name")
