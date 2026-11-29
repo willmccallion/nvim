@@ -6,16 +6,18 @@
 --- starts there; z in the panel or <leader>gz shows whole files instead until pressed
 --- again or nvim quits. A bar above the preview names the file, its place in the list
 --- and how many of its changes are above or below the screen, and the panel's status
---- line does the same for the files. Each change
---- shows as a before and after: the old lines in red above the new ones in green,
---- the part that differs marked in both. Every preview is read-only: a file as it is
---- now shows as a copy that follows its edits and writes to it on disk, and e or <CR>
---- swaps the copy for the real file to edit; a later commit's files are copies from git.
---- <Tab> moves between the panel and the preview, J and K in the preview show the next
---- and previous file, and <leader>yc in the panel copies its commit's hash. The panel
---- stays open, and <leader>gd closes it, returns to the file it was opened from and
---- puts the folds, colours and gitsigns' base back. q does the same, but quits nvim
---- when there is no file to return to, as when g diff opened it.
+--- line does the same for the files. Each change shows as a before and after: the old
+--- lines in red above the new ones in green, the part that differs marked in both.
+--- Every preview is read-only: a file as it is now shows as a copy that follows its
+--- edits and writes to it on disk, and e or <CR> swaps the copy for the real file to
+--- edit; a later commit's files are copies from git.
+--- <Tab> moves between the panel and the preview. In the preview, J and K show the next
+--- and previous file, . and , go to the next and previous change as ]h and [h do, and >
+--- and < to the next and previous function as ]f and [f do. <leader>yc in the panel
+--- copies its commit's hash. The panel stays open, and <leader>gd closes it, returns to
+--- the file it was opened from and puts the folds, colours and gitsigns' base back. q
+--- does the same, but quits nvim when there is no file to return to, as when g diff
+--- opened it.
 --- In the uncommitted changes, ● marks a staged file and ◐ a partly staged one: s
 --- stages or unstages the file under the cursor, . stages everything and c commits.
 --- Anywhere, <leader>gf picks files to stage, <leader>g. stages everything and

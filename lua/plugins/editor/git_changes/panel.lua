@@ -509,10 +509,24 @@ local function map_staging_keys(buf)
 	end, { buffer = buf, desc = "Git commit what is staged" })
 end
 
---- Keys in every preview, which is read-only, so single letters can't cost an edit. z
+--- Single keys in a preview for the bracket motions: . and , for the next and previous
+--- change, > and < for the next and previous function.
+local PREVIEW_MOTIONS = {
+	{ lhs = ".", motion = "]h", desc = "Git go to next changed hunk" },
+	{ lhs = ",", motion = "[h", desc = "Git go to previous changed hunk" },
+	{ lhs = ">", motion = "]f", desc = "Jump to next function not in a closed fold" },
+	{ lhs = "<lt>", motion = "[f", desc = "Jump to previous function not in a closed fold" },
+}
+
+--- Keys in every preview, which is read-only, so single keys can't cost an edit. z
 --- stays the panel's, since here it would take zz, zo and the rest.
 ---@param buf integer
 function map_preview_keys(buf)
+	for _, key in ipairs(PREVIEW_MOTIONS) do
+		-- , is the local leader; nowait beats a filetype's keys, mapped before these.
+		local opts = { buffer = buf, remap = true, nowait = true, desc = key.desc }
+		vim.keymap.set("n", key.lhs, key.motion, opts)
+	end
 	vim.keymap.set("n", "<Tab>", function()
 		if panel and vim.api.nvim_win_is_valid(panel.win) then
 			vim.api.nvim_set_current_win(panel.win)

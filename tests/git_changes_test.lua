@@ -849,6 +849,111 @@ function tests.hunk_keys_in_a_read_only_copy_visit_each_change_and_stop_at_the_e
 	assert_equal(vim.fn.line("."), 1, "stays at the first")
 end
 
+function tests.dot_and_comma_in_a_preview_go_to_the_next_and_previous_change()
+	local root = repo()
+	require("plugins.editor.git_changes")
+	local older = git(root, "rev-parse", "--short", "HEAD")
+	write(root, "a.txt", { "ONE", "two", "3", "four", "five", "six", "seven", "EIGHT" })
+	git(root, "commit", "-qam", "three changes")
+	vim.cmd.GitChanges({ args = { older, git(root, "rev-parse", "--short", "HEAD") } })
+	wait_for_preview()
+	vim.api.nvim_set_current_win(preview_win())
+	vim.api.nvim_win_set_cursor(0, { 1, 0 })
+
+	vim.cmd.normal(".")
+	local next_change = vim.fn.line(".")
+	vim.cmd.normal(".")
+	local last_change = vim.fn.line(".")
+	vim.cmd.normal(",")
+
+	assert_equal(next_change, 3, "next change")
+	assert_equal(last_change, 8, "last change")
+	assert_equal(vim.fn.line("."), 3, "previous change")
+end
+
+--- Lua for the whole config's nvim, run in an empty folder: commits a.lua with three
+--- functions, at lines 1, 5 and 9, changes each one's body, on lines 2, 6 and 10, then
+--- runs before_open, previews the change and runs after_open there.
+---@param before_open string[]
+---@param after_open string[]
+---@return string[]
+local function three_changed_functions_probe(before_open, after_open)
+	local probe = {
+		"local function git(...)",
+		"  local done = vim.system({ 'git', ... }, { text = true }):wait()",
+		"  assert(done.code == 0, done.stderr)",
+		"end",
+		"local function write_functions(returns)",
+		"  local lines = {}",
+		"  for _, name in ipairs({ 'alpha', 'beta', 'gamma' }) do",
+		"    vim.list_extend(lines, { 'local function ' .. name .. '()', '\\treturn ' .. returns, 'end', '' })",
+		"  end",
+		"  vim.fn.writefile(lines, 'a.lua')",
+		"end",
+		"git('init', '-q', '-b', 'main')",
+		"git('config', 'user.name', 'Test')",
+		"git('config', 'user.email', 'test@example.com')",
+		"write_functions(1)",
+		"git('add', '-A')",
+		"git('commit', '-qm', 'first')",
+		"write_functions(2)",
+		"git('commit', '-qam', 'second')",
+	}
+	vim.list_extend(probe, before_open)
+	vim.list_extend(probe, {
+		"vim.cmd.GitChanges({ args = { 'HEAD~1', 'HEAD' } })",
+		"assert(vim.wait(5000, function() return vim.api.nvim_buf_get_name(0):match('^git%-') end, 10))",
+	})
+	return vim.list_extend(probe, after_open)
+end
+
+function tests.greater_and_less_than_in_a_preview_go_to_the_next_and_previous_function()
+	local probe = three_changed_functions_probe({}, {
+		"vim.api.nvim_win_set_cursor(0, { 1, 0 })",
+		"local lines = {}",
+		"for _, key in ipairs({ '>', '>', '<' }) do",
+		"  vim.cmd.normal(key)",
+		"  table.insert(lines, vim.fn.line('.'))",
+		"end",
+		"io.write(table.concat(lines, ' '))",
+	})
+
+	local result = h.start_config(probe)
+
+	assert_equal(result.stderr, "", "errors")
+	assert_equal(result.stdout, "5 9 5", "lines visited")
+end
+
+function tests.comma_in_a_preview_moves_at_once_when_the_file_type_has_local_leader_keys()
+	local nvim = h.start_config_in_terminal()
+	local mapped_by_the_file_type = {
+		"vim.api.nvim_create_autocmd('FileType', { pattern = 'lua', callback = function(event)",
+		"  vim.keymap.set('n', '<localleader>x', '<Nop>', { buffer = event.buf })",
+		"end })",
+	}
+	local report_cursor_lines = {
+		"vim.o.timeoutlen = 60000",
+		"vim.api.nvim_win_set_cursor(0, { 6, 0 })",
+		"local test_channel = ...",
+		"vim.api.nvim_create_autocmd('CursorMoved', { buffer = 0, callback = function()",
+		"  vim.rpcnotify(test_channel, 'nvim_set_var', 'preview_line', vim.fn.line('.'))",
+		"end })",
+	}
+	local probe = three_changed_functions_probe(mapped_by_the_file_type, report_cursor_lines)
+	-- The line comes back as the cursor moves: a request would wait behind a key that
+	-- is waiting for the rest of a mapping. This is the test's own channel there.
+	local test_channel = vim.rpcrequest(nvim.channel, "nvim_get_api_info")[1]
+	vim.rpcrequest(nvim.channel, "nvim_exec_lua", table.concat(probe, "\n"), { test_channel })
+
+	vim.rpcrequest(nvim.channel, "nvim_input", ",")
+	local moved = vim.wait(2000, function()
+		return vim.g.preview_line == 2
+	end, 20)
+	vim.fn.jobstop(nvim.job)
+
+	assert_equal(moved, true, "at the previous change without waiting")
+end
+
 function tests.a_file_edited_from_the_review_keeps_its_unsaved_edits_when_another_file_shows()
 	local root = repo()
 	require("plugins.editor.git_changes")
